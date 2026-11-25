@@ -35,6 +35,8 @@ target_sources(cpr PRIVATE
     cpr/response.h
     cpr/secure_string.h
     cpr/session.h
+    cpr/setup_error.h
+    cpr/qt_http_safety.h
     cpr/singleton.h
     cpr/ssl_ctx.h
     cpr/ssl_options.h

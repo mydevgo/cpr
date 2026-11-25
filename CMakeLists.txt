@@ -440,6 +440,15 @@ set(CMAKE_COMPILE_WARNING_AS_ERROR ${CPR_WARNINGS_AS_ERRORS})
 add_subdirectory(cpr)
 add_subdirectory(include)
 
+option(CPR_BUILD_QT_HTTP_SAFETY_TESTS "启用隔离的安全故障注入测试，禁止安装此构建" OFF)
+if(CPR_BUILD_QT_HTTP_SAFETY_TESTS)
+    if(CPR_ENABLE_INSTALL)
+        message(FATAL_ERROR "安全故障注入构建禁止安装；请设置 CPR_ENABLE_INSTALL=OFF")
+    endif()
+    enable_testing()
+    add_subdirectory(test/qt_http_safety)
+endif()
+
 if(CMAKE_PROJECT_NAME STREQUAL PROJECT_NAME AND CPR_BUILD_TESTS)
     # Disable linting for tests since they are currently not up to the standard
     clear_variable(DESTINATION CMAKE_CXX_CLANG_TIDY BACKUP CMAKE_CXX_CLANG_TIDY_BKP)

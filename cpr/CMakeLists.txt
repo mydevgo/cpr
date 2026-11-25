@@ -11,6 +11,8 @@ add_library(cpr
         cprtypes.cpp
         curl_container.cpp
         curlholder.cpp
+        qt_http_safety.cpp
+        detail/checked_curl.cpp
         error.cpp
         file.cpp
         multipart.cpp
@@ -32,6 +34,15 @@ add_library(cpr
         multiperform.cpp)
 
 add_library(cpr::cpr ALIAS cpr)
+
+execute_process(COMMAND git rev-parse HEAD
+    WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
+    OUTPUT_VARIABLE CPR_QT_HTTP_SOURCE_COMMIT OUTPUT_STRIP_TRAILING_WHITESPACE
+    COMMAND_ERROR_IS_FATAL ANY)
+target_compile_definitions(cpr PRIVATE CPR_QT_HTTP_SOURCE_COMMIT="${CPR_QT_HTTP_SOURCE_COMMIT}")
+if(MSVC)
+        target_compile_options(cpr PRIVATE /utf-8)
+endif()
 
 # Consumers of DLL data need explicit import declarations even with automatic exports.
 # More: https://cmake.org/cmake/help/latest/module/GenerateExportHeader.html

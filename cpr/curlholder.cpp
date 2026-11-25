@@ -1,5 +1,6 @@
 #include "cpr/curlholder.h"
 #include "cpr/secure_string.h"
+#include "detail/checked_curl.h"
 #include <cassert>
 #include <curl/curl.h>
 #include <curl/easy.h>
@@ -14,12 +15,9 @@ CurlHolder::CurlHolder() {
      * https://curl.haxx.se/libcurl/c/curl_easy_init.html
      * https://curl.haxx.se/libcurl/c/threadsafe.html
      **/
-    curl_easy_init_mutex_().lock();
-    // NOLINTNEXTLINE (cppcoreguidelines-prefer-member-initializer) since we need it to happen inside the lock
-    handle = curl_easy_init();
-    curl_easy_init_mutex_().unlock();
-
-    assert(handle);
+    const std::lock_guard<std::mutex> lock{curl_easy_init_mutex_()};
+    // 创建失败时仍释放全局创建锁，其他 Session 可以继续创建。
+    handle = detail::CheckedEasyInit();
 }
 
 CurlHolder::CurlHolder(CurlHolder&& old) noexcept : handle(old.handle), chunk(old.chunk), resolveCurlList(old.resolveCurlList), multipart(old.multipart), error(old.error) {

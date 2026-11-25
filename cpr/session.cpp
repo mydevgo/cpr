@@ -1,4 +1,5 @@
 #include "cpr/session.h"
+#include "detail/checked_curl.h"
 
 #include <array>
 #include <atomic>
@@ -114,7 +115,7 @@ CURLcode Session::DoEasyPerform() {
 }
 
 void Session::prepareHeader() {
-    curl_slist* chunk = nullptr;
+    detail::SlistOwner chunk{nullptr, curl_slist_free_all};
     for (const std::pair<const std::string, std::string>& item : header_) {
         std::string header_string = item.first;
         if (item.second.empty()) {
@@ -123,40 +124,31 @@ void Session::prepareHeader() {
             header_string += ": " + item.second;
         }
 
-        curl_slist* temp = curl_slist_append(chunk, header_string.c_str());
-        if (temp) {
-            chunk = temp;
-        }
+        detail::AppendHeader(chunk, header_string.c_str());
     }
 
     // Set the chunked transfer encoding in case it does not already exist:
     if (chunkedTransferEncoding_ && header_.find("Transfer-Encoding") == header_.end()) {
-        curl_slist* temp = curl_slist_append(chunk, "Transfer-Encoding:chunked");
-        if (temp) {
-            chunk = temp;
-        }
+        detail::AppendHeader(chunk, "Transfer-Encoding:chunked");
     }
 
     // libcurl would prepare the header "Expect: 100-continue" by default when uploading files larger than 1 MB.
     // Here we would like to disable this feature:
-    curl_slist* temp = curl_slist_append(chunk, "Expect:");
-    if (temp) {
-        chunk = temp;
-    }
+    detail::AppendHeader(chunk, "Expect:");
 
-    curl_easy_setopt(curl_->handle, CURLOPT_HTTPHEADER, chunk);
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_HTTPHEADER, chunk.get());
 
     curl_slist_free_all(curl_->chunk);
-    curl_->chunk = chunk;
+    curl_->chunk = chunk.release();
 }
 
 void Session::prepareProxy() {
     const std::string protocol = url_.str().substr(0, url_.str().find(':'));
     if (proxies_.has(protocol)) {
-        curl_easy_setopt(curl_->handle, CURLOPT_PROXY, proxies_[protocol].c_str());
+        detail::CheckedSetOpt(curl_->handle, CURLOPT_PROXY, proxies_[protocol].c_str());
         if (proxyAuth_.has(protocol)) {
-            curl_easy_setopt(curl_->handle, CURLOPT_PROXYUSERNAME, proxyAuth_.GetUsernameUnderlying(protocol).c_str());
-            curl_easy_setopt(curl_->handle, CURLOPT_PROXYPASSWORD, proxyAuth_.GetPasswordUnderlying(protocol).c_str());
+            detail::CheckedSetOpt(curl_->handle, CURLOPT_PROXYUSERNAME, proxyAuth_.GetUsernameUnderlying(protocol).c_str());
+            detail::CheckedSetOpt(curl_->handle, CURLOPT_PROXYPASSWORD, proxyAuth_.GetPasswordUnderlying(protocol).c_str());
         }
     }
 }
@@ -166,8 +158,8 @@ void Session::prepareProxy() {
 #if LIBCURL_VERSION_NUM >= 0x073D00
 void Session::SetBearer(const Bearer& token) {
     // Ignore here since this has been defined by libcurl.
-    curl_easy_setopt(curl_->handle, CURLOPT_HTTPAUTH, CURLAUTH_BEARER);
-    curl_easy_setopt(curl_->handle, CURLOPT_XOAUTH2_BEARER, token.GetToken());
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_HTTPAUTH, CURLAUTH_BEARER);
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_XOAUTH2_BEARER, token.GetToken());
 }
 #endif
 
@@ -175,22 +167,22 @@ Session::Session() : curl_(new CurlHolder()) {
     // Set up some sensible defaults
     const curl_version_info_data* version_info = curl_version_info(CURLVERSION_NOW);
     const std::string version = "curl/" + std::string{version_info->version};
-    curl_easy_setopt(curl_->handle, CURLOPT_USERAGENT, version.c_str());
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_USERAGENT, version.c_str());
     SetRedirect(Redirect());
-    curl_easy_setopt(curl_->handle, CURLOPT_NOPROGRESS, 1L);
-    curl_easy_setopt(curl_->handle, CURLOPT_ERRORBUFFER, curl_->error.data());
-    curl_easy_setopt(curl_->handle, CURLOPT_COOKIEFILE, "");
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_NOPROGRESS, 1L);
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_ERRORBUFFER, curl_->error.data());
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_COOKIEFILE, "");
 #ifdef CPR_CURL_NOSIGNAL
-    curl_easy_setopt(curl_->handle, CURLOPT_NOSIGNAL, 1L);
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_NOSIGNAL, 1L);
 #endif
 
 #if LIBCURL_VERSION_NUM >= 0x074700 // 7.71.0
     // Fix loading certs from Windows cert store when using OpenSSL:
-    curl_easy_setopt(curl_->handle, CURLOPT_SSL_OPTIONS, CURLSSLOPT_NATIVE_CA);
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_SSL_OPTIONS, CURLSSLOPT_NATIVE_CA);
 #endif
 
 #if LIBCURL_VERSION_NUM >= 0x071900 // 7.25.0
-    curl_easy_setopt(curl_->handle, CURLOPT_TCP_KEEPALIVE, 1L);
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_TCP_KEEPALIVE, 1L);
 #endif
     current_interceptor_ = interceptors_.end();
     first_interceptor_ = interceptors_.end();
@@ -217,9 +209,9 @@ void Session::prepareCommonShared() {
     const std::string parametersContent = parameters_.GetContent(*curl_);
     if (!parametersContent.empty()) {
         const Url new_url{url_ + "?" + parametersContent};
-        curl_easy_setopt(curl_->handle, CURLOPT_URL, new_url.c_str());
+        detail::CheckedSetOpt(curl_->handle, CURLOPT_URL, new_url.c_str());
     } else {
-        curl_easy_setopt(curl_->handle, CURLOPT_URL, url_.c_str());
+        detail::CheckedSetOpt(curl_->handle, CURLOPT_URL, url_.c_str());
     }
 
     // Proxy:
@@ -230,7 +222,7 @@ void Session::prepareCommonShared() {
     const std::array<std::string, 2> no_proxy{"no_proxy", "NO_PROXY"};
     for (const auto& item : no_proxy) { // cppcheck-suppress useStlAlgorithm
         if (proxies_.has(item)) {       // cppcheck-suppress useStlAlgorithm
-            curl_easy_setopt(curl_->handle, CURLOPT_NOPROXY, proxies_[item].c_str());
+            detail::CheckedSetOpt(curl_->handle, CURLOPT_NOPROXY, proxies_[item].c_str());
             break;
         }
     }
@@ -238,12 +230,12 @@ void Session::prepareCommonShared() {
 #if LIBCURL_VERSION_NUM >= 0x071506 // 7.21.6
     if (acceptEncoding_.empty()) {
         // Enable all supported built-in compressions
-        curl_easy_setopt(curl_->handle, CURLOPT_ACCEPT_ENCODING, "");
+        detail::CheckedSetOpt(curl_->handle, CURLOPT_ACCEPT_ENCODING, "");
     } else if (acceptEncoding_.disabled()) {
         // Disable curl adding the 'Accept-Encoding' header
-        curl_easy_setopt(curl_->handle, CURLOPT_ACCEPT_ENCODING, nullptr);
+        detail::CheckedSetOpt(curl_->handle, CURLOPT_ACCEPT_ENCODING, nullptr);
     } else {
-        curl_easy_setopt(curl_->handle, CURLOPT_ACCEPT_ENCODING, acceptEncoding_.getString().c_str());
+        detail::CheckedSetOpt(curl_->handle, CURLOPT_ACCEPT_ENCODING, acceptEncoding_.getString().c_str());
     }
 #endif
 
@@ -256,7 +248,7 @@ void Session::prepareCommonShared() {
     }
 
     // Enable so we are able to retrieve certificate information:
-    curl_easy_setopt(curl_->handle, CURLOPT_CERTINFO, 1L);
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_CERTINFO, 1L);
 }
 
 void Session::prepareCommon() {
@@ -269,14 +261,14 @@ void Session::prepareCommon() {
     prepareBodyPayloadOrMultipart();
 
     if (!cbs_->writecb_.callback && !cbs_->ssecb_.callback) {
-        curl_easy_setopt(curl_->handle, CURLOPT_WRITEFUNCTION, cpr::util::writeFunction);
-        curl_easy_setopt(curl_->handle, CURLOPT_WRITEDATA, &response_string_);
+        detail::CheckedSetOpt(curl_->handle, CURLOPT_WRITEFUNCTION, cpr::util::writeFunction);
+        detail::CheckedSetOpt(curl_->handle, CURLOPT_WRITEDATA, &response_string_);
     }
 
     header_string_.clear();
     if (!cbs_->headercb_.callback) {
-        curl_easy_setopt(curl_->handle, CURLOPT_HEADERFUNCTION, cpr::util::writeFunction);
-        curl_easy_setopt(curl_->handle, CURLOPT_HEADERDATA, &header_string_);
+        detail::CheckedSetOpt(curl_->handle, CURLOPT_HEADERFUNCTION, cpr::util::writeFunction);
+        detail::CheckedSetOpt(curl_->handle, CURLOPT_HEADERDATA, &header_string_);
     }
 }
 
@@ -288,11 +280,11 @@ void Session::prepareCommonDownload() {
 
     header_string_.clear();
     if (cbs_->headercb_.callback) {
-        curl_easy_setopt(curl_->handle, CURLOPT_HEADERFUNCTION, cpr::util::headerUserFunction);
-        curl_easy_setopt(curl_->handle, CURLOPT_HEADERDATA, &cbs_->headercb_);
+        detail::CheckedSetOpt(curl_->handle, CURLOPT_HEADERFUNCTION, cpr::util::headerUserFunction);
+        detail::CheckedSetOpt(curl_->handle, CURLOPT_HEADERDATA, &cbs_->headercb_);
     } else {
-        curl_easy_setopt(curl_->handle, CURLOPT_HEADERFUNCTION, cpr::util::writeFunction);
-        curl_easy_setopt(curl_->handle, CURLOPT_HEADERDATA, &header_string_);
+        detail::CheckedSetOpt(curl_->handle, CURLOPT_HEADERFUNCTION, cpr::util::writeFunction);
+        detail::CheckedSetOpt(curl_->handle, CURLOPT_HEADERDATA, &header_string_);
     }
 }
 
@@ -308,8 +300,8 @@ Response Session::makeRequest() {
 }
 
 void Session::SetLimitRate(const LimitRate& limit_rate) {
-    curl_easy_setopt(curl_->handle, CURLOPT_MAX_RECV_SPEED_LARGE, limit_rate.downrate);
-    curl_easy_setopt(curl_->handle, CURLOPT_MAX_SEND_SPEED_LARGE, limit_rate.uprate);
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_MAX_RECV_SPEED_LARGE, limit_rate.downrate);
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_MAX_SEND_SPEED_LARGE, limit_rate.uprate);
 }
 
 const Content& Session::GetContent() const {
@@ -320,8 +312,8 @@ void Session::RemoveContent() {
     // inverse function to prepareBodyPayloadOrMultipart()
     if (std::holds_alternative<cpr::Payload>(content_) || std::holds_alternative<cpr::Body>(content_)) {
         // set default values, so curl does not send a body in subsequent requests
-        curl_easy_setopt(curl_->handle, CURLOPT_POSTFIELDSIZE_LARGE, -1);
-        curl_easy_setopt(curl_->handle, CURLOPT_COPYPOSTFIELDS, nullptr);
+        detail::CheckedSetOpt(curl_->handle, CURLOPT_POSTFIELDSIZE_LARGE, -1);
+        detail::CheckedSetOpt(curl_->handle, CURLOPT_COPYPOSTFIELDS, nullptr);
     } else if (std::holds_alternative<cpr::Multipart>(content_)) {
         if (curl_->multipart) {
             // remove multipart data
@@ -330,37 +322,37 @@ void Session::RemoveContent() {
         }
     } else if (std::holds_alternative<cpr::BodyView>(content_)) {
         // set default values, so curl does not send a body in subsequent requests
-        curl_easy_setopt(curl_->handle, CURLOPT_POSTFIELDSIZE_LARGE, -1);
-        curl_easy_setopt(curl_->handle, CURLOPT_POSTFIELDS, nullptr);
+        detail::CheckedSetOpt(curl_->handle, CURLOPT_POSTFIELDSIZE_LARGE, -1);
+        detail::CheckedSetOpt(curl_->handle, CURLOPT_POSTFIELDS, nullptr);
     }
     content_ = std::monostate{};
 }
 
 void Session::SetReadCallback(const ReadCallback& read) {
     cbs_->readcb_ = read;
-    curl_easy_setopt(curl_->handle, CURLOPT_INFILESIZE_LARGE, read.size);
-    curl_easy_setopt(curl_->handle, CURLOPT_POSTFIELDSIZE_LARGE, read.size);
-    curl_easy_setopt(curl_->handle, CURLOPT_READFUNCTION, cpr::util::readUserFunction);
-    curl_easy_setopt(curl_->handle, CURLOPT_READDATA, &cbs_->readcb_);
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_INFILESIZE_LARGE, read.size);
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_POSTFIELDSIZE_LARGE, read.size);
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_READFUNCTION, cpr::util::readUserFunction);
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_READDATA, &cbs_->readcb_);
     chunkedTransferEncoding_ = read.size == -1;
 }
 
 void Session::SetHeaderCallback(const HeaderCallback& header) {
-    curl_easy_setopt(curl_->handle, CURLOPT_HEADERFUNCTION, cpr::util::headerUserFunction);
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_HEADERFUNCTION, cpr::util::headerUserFunction);
     cbs_->headercb_ = header;
-    curl_easy_setopt(curl_->handle, CURLOPT_HEADERDATA, &cbs_->headercb_);
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_HEADERDATA, &cbs_->headercb_);
 }
 
 void Session::SetWriteCallback(const WriteCallback& write) {
-    curl_easy_setopt(curl_->handle, CURLOPT_WRITEFUNCTION, cpr::util::writeUserFunction);
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_WRITEFUNCTION, cpr::util::writeUserFunction);
     cbs_->writecb_ = write;
-    curl_easy_setopt(curl_->handle, CURLOPT_WRITEDATA, &cbs_->writecb_);
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_WRITEDATA, &cbs_->writecb_);
 }
 
 void Session::SetServerSentEventCallback(const ServerSentEventCallback& sse) {
-    curl_easy_setopt(curl_->handle, CURLOPT_WRITEFUNCTION, cpr::util::writeSSEFunction);
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_WRITEFUNCTION, cpr::util::writeSSEFunction);
     cbs_->ssecb_ = sse;
-    curl_easy_setopt(curl_->handle, CURLOPT_WRITEDATA, &cbs_->ssecb_);
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_WRITEDATA, &cbs_->ssecb_);
 }
 
 void Session::SetProgressCallback(const ProgressCallback& progress) {
@@ -370,20 +362,20 @@ void Session::SetProgressCallback(const ProgressCallback& progress) {
         return;
     }
 #if LIBCURL_VERSION_NUM < 0x072000 // 7.32.0
-    curl_easy_setopt(curl_->handle, CURLOPT_PROGRESSFUNCTION, cpr::util::progressUserFunction<ProgressCallback>);
-    curl_easy_setopt(curl_->handle, CURLOPT_PROGRESSDATA, &cbs_->progresscb_);
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_PROGRESSFUNCTION, cpr::util::progressUserFunction<ProgressCallback>);
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_PROGRESSDATA, &cbs_->progresscb_);
 #else
-    curl_easy_setopt(curl_->handle, CURLOPT_XFERINFOFUNCTION, cpr::util::progressUserFunction<ProgressCallback>);
-    curl_easy_setopt(curl_->handle, CURLOPT_XFERINFODATA, &cbs_->progresscb_);
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_XFERINFOFUNCTION, cpr::util::progressUserFunction<ProgressCallback>);
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_XFERINFODATA, &cbs_->progresscb_);
 #endif
-    curl_easy_setopt(curl_->handle, CURLOPT_NOPROGRESS, 0L);
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_NOPROGRESS, 0L);
 }
 
 void Session::SetDebugCallback(const DebugCallback& debug) {
-    curl_easy_setopt(curl_->handle, CURLOPT_DEBUGFUNCTION, cpr::util::debugUserFunction);
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_DEBUGFUNCTION, cpr::util::debugUserFunction);
     cbs_->debugcb_ = debug;
-    curl_easy_setopt(curl_->handle, CURLOPT_DEBUGDATA, &cbs_->debugcb_);
-    curl_easy_setopt(curl_->handle, CURLOPT_VERBOSE, 1L);
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_DEBUGDATA, &cbs_->debugcb_);
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_VERBOSE, 1L);
 }
 
 void Session::SetUrl(const Url& url) {
@@ -395,14 +387,15 @@ void Session::SetResolve(const Resolve& resolve) {
 }
 
 void Session::SetResolves(const std::vector<Resolve>& resolves) {
-    curl_slist_free_all(curl_->resolveCurlList);
-    curl_->resolveCurlList = nullptr;
+    detail::SlistOwner list{nullptr, curl_slist_free_all};
     for (const Resolve& resolve : resolves) {
         for (const uint16_t port : resolve.ports) {
-            curl_->resolveCurlList = curl_slist_append(curl_->resolveCurlList, (resolve.host + ":" + std::to_string(port) + ":" + resolve.addr).c_str());
+            detail::AppendHeader(list, (resolve.host + ":" + std::to_string(port) + ":" + resolve.addr).c_str());
         }
     }
-    curl_easy_setopt(curl_->handle, CURLOPT_RESOLVE, curl_->resolveCurlList);
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_RESOLVE, list.get());
+    curl_slist_free_all(curl_->resolveCurlList);
+    curl_->resolveCurlList = list.release();
 }
 
 void Session::SetParameters(const Parameters& parameters) {
@@ -432,11 +425,11 @@ const Header& Session::GetHeader() const {
 }
 
 void Session::SetTimeout(const Timeout& timeout) {
-    curl_easy_setopt(curl_->handle, CURLOPT_TIMEOUT_MS, timeout.Milliseconds());
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_TIMEOUT_MS, timeout.Milliseconds());
 }
 
 void Session::SetConnectTimeout(const ConnectTimeout& timeout) {
-    curl_easy_setopt(curl_->handle, CURLOPT_CONNECTTIMEOUT_MS, timeout.Milliseconds());
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_CONNECTTIMEOUT_MS, timeout.Milliseconds());
 }
 
 void Session::SetConnectionPool(const ConnectionPool& pool) {
@@ -448,34 +441,34 @@ void Session::SetAuth(const Authentication& auth) {
     // Ignore here since this has been defined by libcurl.
     switch (auth.GetAuthMode()) {
         case AuthMode::BASIC:
-            curl_easy_setopt(curl_->handle, CURLOPT_HTTPAUTH, CURLAUTH_BASIC);
-            curl_easy_setopt(curl_->handle, CURLOPT_USERPWD, auth.GetAuthString());
+            detail::CheckedSetOpt(curl_->handle, CURLOPT_HTTPAUTH, CURLAUTH_BASIC);
+            detail::CheckedSetOpt(curl_->handle, CURLOPT_USERPWD, auth.GetAuthString());
             break;
         case AuthMode::DIGEST:
-            curl_easy_setopt(curl_->handle, CURLOPT_HTTPAUTH, CURLAUTH_DIGEST);
-            curl_easy_setopt(curl_->handle, CURLOPT_USERPWD, auth.GetAuthString());
+            detail::CheckedSetOpt(curl_->handle, CURLOPT_HTTPAUTH, CURLAUTH_DIGEST);
+            detail::CheckedSetOpt(curl_->handle, CURLOPT_USERPWD, auth.GetAuthString());
             break;
         case AuthMode::NTLM:
-            curl_easy_setopt(curl_->handle, CURLOPT_HTTPAUTH, CURLAUTH_NTLM);
-            curl_easy_setopt(curl_->handle, CURLOPT_USERPWD, auth.GetAuthString());
+            detail::CheckedSetOpt(curl_->handle, CURLOPT_HTTPAUTH, CURLAUTH_NTLM);
+            detail::CheckedSetOpt(curl_->handle, CURLOPT_USERPWD, auth.GetAuthString());
             break;
         case AuthMode::NEGOTIATE:
-            curl_easy_setopt(curl_->handle, CURLOPT_HTTPAUTH, CURLAUTH_NEGOTIATE);
-            curl_easy_setopt(curl_->handle, CURLOPT_USERPWD, auth.GetAuthString());
+            detail::CheckedSetOpt(curl_->handle, CURLOPT_HTTPAUTH, CURLAUTH_NEGOTIATE);
+            detail::CheckedSetOpt(curl_->handle, CURLOPT_USERPWD, auth.GetAuthString());
             break;
         case AuthMode::ANY:
-            curl_easy_setopt(curl_->handle, CURLOPT_HTTPAUTH, CURLAUTH_ANY);
-            curl_easy_setopt(curl_->handle, CURLOPT_USERPWD, auth.GetAuthString());
+            detail::CheckedSetOpt(curl_->handle, CURLOPT_HTTPAUTH, CURLAUTH_ANY);
+            detail::CheckedSetOpt(curl_->handle, CURLOPT_USERPWD, auth.GetAuthString());
             break;
         case AuthMode::ANYSAFE:
-            curl_easy_setopt(curl_->handle, CURLOPT_HTTPAUTH, CURLAUTH_ANYSAFE);
-            curl_easy_setopt(curl_->handle, CURLOPT_USERPWD, auth.GetAuthString());
+            detail::CheckedSetOpt(curl_->handle, CURLOPT_HTTPAUTH, CURLAUTH_ANYSAFE);
+            detail::CheckedSetOpt(curl_->handle, CURLOPT_USERPWD, auth.GetAuthString());
             break;
     }
 }
 
 void Session::SetUserAgent(const UserAgent& ua) {
-    curl_easy_setopt(curl_->handle, CURLOPT_USERAGENT, ua.c_str());
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_USERAGENT, ua.c_str());
 }
 
 void Session::SetPayload(const Payload& payload) {
@@ -511,9 +504,9 @@ void Session::SetMultipart(Multipart&& multipart) {
 }
 
 void Session::SetRedirect(const Redirect& redirect) {
-    curl_easy_setopt(curl_->handle, CURLOPT_FOLLOWLOCATION, redirect.follow ? 1L : 0L);
-    curl_easy_setopt(curl_->handle, CURLOPT_MAXREDIRS, redirect.maximum);
-    curl_easy_setopt(curl_->handle, CURLOPT_UNRESTRICTED_AUTH, redirect.cont_send_cred ? 1L : 0L);
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_FOLLOWLOCATION, redirect.follow ? 1L : 0L);
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_MAXREDIRS, redirect.maximum);
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_UNRESTRICTED_AUTH, redirect.cont_send_cred ? 1L : 0L);
 
     // NOLINTNEXTLINE (google-runtime-int)
     long mask = 0;
@@ -526,12 +519,12 @@ void Session::SetRedirect(const Redirect& redirect) {
     if (any(redirect.post_flags & PostRedirectFlags::POST_303)) {
         mask |= CURL_REDIR_POST_303;
     }
-    curl_easy_setopt(curl_->handle, CURLOPT_POSTREDIR, mask);
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_POSTREDIR, mask);
 }
 
 void Session::SetCookies(const Cookies& cookies) {
-    curl_easy_setopt(curl_->handle, CURLOPT_COOKIELIST, "ALL");
-    curl_easy_setopt(curl_->handle, CURLOPT_COOKIE, cookies.GetEncoded(*curl_).c_str());
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_COOKIELIST, "ALL");
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_COOKIE, cookies.GetEncoded(*curl_).c_str());
 }
 
 void Session::SetBody(const Body& body) {
@@ -549,24 +542,24 @@ void Session::SetBodyView(BodyView body) {
 }
 
 void Session::SetLowSpeed(const LowSpeed& low_speed) {
-    curl_easy_setopt(curl_->handle, CURLOPT_LOW_SPEED_LIMIT, static_cast<long>(low_speed.limit));
-    curl_easy_setopt(curl_->handle, CURLOPT_LOW_SPEED_TIME, static_cast<long>(low_speed.time.count())); // cppcheck-suppress y2038-unsafe-call
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_LOW_SPEED_LIMIT, static_cast<long>(low_speed.limit));
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_LOW_SPEED_TIME, static_cast<long>(low_speed.time.count())); // cppcheck-suppress y2038-unsafe-call
 }
 
 void Session::SetVerifySsl(const VerifySsl& verify) {
-    curl_easy_setopt(curl_->handle, CURLOPT_SSL_VERIFYPEER, verify ? ON : OFF);
-    curl_easy_setopt(curl_->handle, CURLOPT_SSL_VERIFYHOST, verify ? 2L : 0L);
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_SSL_VERIFYPEER, verify ? ON : OFF);
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_SSL_VERIFYHOST, verify ? 2L : 0L);
 }
 
 void Session::SetUnixSocket(const UnixSocket& unix_socket) {
-    curl_easy_setopt(curl_->handle, CURLOPT_UNIX_SOCKET_PATH, unix_socket.GetUnixSocketString());
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_UNIX_SOCKET_PATH, unix_socket.GetUnixSocketString());
 }
 
 void Session::SetSslOptions(const SslOptions& options) {
     if (!options.cert_file.empty()) {
-        curl_easy_setopt(curl_->handle, CURLOPT_SSLCERT, options.cert_file.c_str());
+        detail::CheckedSetOpt(curl_->handle, CURLOPT_SSLCERT, options.cert_file.c_str());
         if (!options.cert_type.empty()) {
-            curl_easy_setopt(curl_->handle, CURLOPT_SSLCERTTYPE, options.cert_type.c_str());
+            detail::CheckedSetOpt(curl_->handle, CURLOPT_SSLCERTTYPE, options.cert_type.c_str());
         }
     }
 #if SUPPORT_CURLOPT_SSLCERT_BLOB
@@ -577,19 +570,19 @@ void Session::SetSslOptions(const SslOptions& options) {
         blob.data = &cert_blob[0];
         blob.len = cert_blob.length();
         blob.flags = CURL_BLOB_COPY;
-        curl_easy_setopt(curl_->handle, CURLOPT_SSLCERT_BLOB, &blob);
+        detail::CheckedSetOpt(curl_->handle, CURLOPT_SSLCERT_BLOB, &blob);
         if (!options.cert_type.empty()) {
-            curl_easy_setopt(curl_->handle, CURLOPT_SSLCERTTYPE, options.cert_type.c_str());
+            detail::CheckedSetOpt(curl_->handle, CURLOPT_SSLCERTTYPE, options.cert_type.c_str());
         }
     }
 #endif
     if (!options.key_file.empty()) {
-        curl_easy_setopt(curl_->handle, CURLOPT_SSLKEY, options.key_file.c_str());
+        detail::CheckedSetOpt(curl_->handle, CURLOPT_SSLKEY, options.key_file.c_str());
         if (!options.key_type.empty()) {
-            curl_easy_setopt(curl_->handle, CURLOPT_SSLKEYTYPE, options.key_type.c_str());
+            detail::CheckedSetOpt(curl_->handle, CURLOPT_SSLKEYTYPE, options.key_type.c_str());
         }
         if (!options.key_pass.empty()) {
-            curl_easy_setopt(curl_->handle, CURLOPT_KEYPASSWD, options.key_pass.c_str());
+            detail::CheckedSetOpt(curl_->handle, CURLOPT_KEYPASSWD, options.key_pass.c_str());
         }
 #if SUPPORT_CURLOPT_SSLKEY_BLOB
     } else if (!options.key_blob.empty()) {
@@ -599,28 +592,28 @@ void Session::SetSslOptions(const SslOptions& options) {
         blob.data = &key_blob[0];
         blob.len = key_blob.length();
         blob.flags = CURL_BLOB_COPY;
-        curl_easy_setopt(curl_->handle, CURLOPT_SSLKEY_BLOB, &blob);
+        detail::CheckedSetOpt(curl_->handle, CURLOPT_SSLKEY_BLOB, &blob);
         if (!options.key_type.empty()) {
-            curl_easy_setopt(curl_->handle, CURLOPT_SSLKEYTYPE, options.key_type.c_str());
+            detail::CheckedSetOpt(curl_->handle, CURLOPT_SSLKEYTYPE, options.key_type.c_str());
         }
         if (!options.key_pass.empty()) {
-            curl_easy_setopt(curl_->handle, CURLOPT_KEYPASSWD, options.key_pass.c_str());
+            detail::CheckedSetOpt(curl_->handle, CURLOPT_KEYPASSWD, options.key_pass.c_str());
         }
 #endif
     }
     if (!options.pinned_public_key.empty()) {
-        curl_easy_setopt(curl_->handle, CURLOPT_PINNEDPUBLICKEY, options.pinned_public_key.c_str());
+        detail::CheckedSetOpt(curl_->handle, CURLOPT_PINNEDPUBLICKEY, options.pinned_public_key.c_str());
     }
 #if SUPPORT_ALPN
-    curl_easy_setopt(curl_->handle, CURLOPT_SSL_ENABLE_ALPN, options.enable_alpn ? ON : OFF);
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_SSL_ENABLE_ALPN, options.enable_alpn ? ON : OFF);
 #endif
 #if SUPPORT_NPN
-    curl_easy_setopt(curl_->handle, CURLOPT_SSL_ENABLE_NPN, options.enable_npn ? ON : OFF);
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_SSL_ENABLE_NPN, options.enable_npn ? ON : OFF);
 #endif
-    curl_easy_setopt(curl_->handle, CURLOPT_SSL_VERIFYPEER, options.verify_peer ? ON : OFF);
-    curl_easy_setopt(curl_->handle, CURLOPT_SSL_VERIFYHOST, options.verify_host ? 2L : 0L);
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_SSL_VERIFYPEER, options.verify_peer ? ON : OFF);
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_SSL_VERIFYHOST, options.verify_host ? 2L : 0L);
 #if LIBCURL_VERSION_NUM >= 0x072900 // 7.41.0
-    curl_easy_setopt(curl_->handle, CURLOPT_SSL_VERIFYSTATUS, options.verify_status ? ON : OFF);
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_SSL_VERIFYSTATUS, options.verify_status ? ON : OFF);
 #endif
 
     int maxTlsVersion = options.ssl_version;
@@ -628,9 +621,9 @@ void Session::SetSslOptions(const SslOptions& options) {
     maxTlsVersion |= options.max_version;
 #endif
 
-    curl_easy_setopt(curl_->handle, CURLOPT_SSLVERSION,
-                     // Ignore here since this has been defined by libcurl.
-                     maxTlsVersion);
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_SSLVERSION,
+                          // Ignore here since this has been defined by libcurl.
+                          maxTlsVersion);
 
     // NOLINTNEXTLINE (google-runtime-int)
     long curlSslOptions = 0;
@@ -644,10 +637,10 @@ void Session::SetSslOptions(const SslOptions& options) {
     // Fix loading certs from Windows cert store when using OpenSSL:
     curlSslOptions |= CURLSSLOPT_NATIVE_CA;
 #endif
-    curl_easy_setopt(curl_->handle, CURLOPT_SSL_OPTIONS, curlSslOptions);
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_SSL_OPTIONS, curlSslOptions);
 
     if (!options.ca_info.empty()) {
-        curl_easy_setopt(curl_->handle, CURLOPT_CAINFO, options.ca_info.c_str());
+        detail::CheckedSetOpt(curl_->handle, CURLOPT_CAINFO, options.ca_info.c_str());
     }
 #if SUPPORT_CURLOPT_CAINFO_BLOB
     if (!options.ca_info_blob.empty()) {
@@ -656,96 +649,96 @@ void Session::SetSslOptions(const SslOptions& options) {
         blob.data = cainfo_blob.data();
         blob.len = cainfo_blob.length();
         blob.flags = CURL_BLOB_COPY;
-        curl_easy_setopt(curl_->handle, CURLOPT_CAINFO_BLOB, &blob);
+        detail::CheckedSetOpt(curl_->handle, CURLOPT_CAINFO_BLOB, &blob);
     }
 #endif
     if (!options.ca_path.empty()) {
-        curl_easy_setopt(curl_->handle, CURLOPT_CAPATH, options.ca_path.c_str());
+        detail::CheckedSetOpt(curl_->handle, CURLOPT_CAPATH, options.ca_path.c_str());
     }
 #if SUPPORT_CURLOPT_SSL_CTX_FUNCTION
 #ifdef OPENSSL_BACKEND_USED
     if (!options.ca_buffer.empty()) {
-        curl_easy_setopt(curl_->handle, CURLOPT_SSL_CTX_FUNCTION, sslctx_function_load_ca_cert_from_buffer);
-        curl_easy_setopt(curl_->handle, CURLOPT_SSL_CTX_DATA, options.ca_buffer.c_str());
+        detail::CheckedSetOpt(curl_->handle, CURLOPT_SSL_CTX_FUNCTION, sslctx_function_load_ca_cert_from_buffer);
+        detail::CheckedSetOpt(curl_->handle, CURLOPT_SSL_CTX_DATA, options.ca_buffer.c_str());
     }
 #endif
 #endif
     if (!options.crl_file.empty()) {
-        curl_easy_setopt(curl_->handle, CURLOPT_CRLFILE, options.crl_file.c_str());
+        detail::CheckedSetOpt(curl_->handle, CURLOPT_CRLFILE, options.crl_file.c_str());
     }
     if (!options.ciphers.empty()) {
-        curl_easy_setopt(curl_->handle, CURLOPT_SSL_CIPHER_LIST, options.ciphers.c_str());
+        detail::CheckedSetOpt(curl_->handle, CURLOPT_SSL_CIPHER_LIST, options.ciphers.c_str());
     }
 #if SUPPORT_TLSv13_CIPHERS
     if (!options.tls13_ciphers.empty()) {
-        curl_easy_setopt(curl_->handle, CURLOPT_TLS13_CIPHERS, options.tls13_ciphers.c_str());
+        detail::CheckedSetOpt(curl_->handle, CURLOPT_TLS13_CIPHERS, options.tls13_ciphers.c_str());
     }
 #endif
 #if SUPPORT_SESSIONID_CACHE
-    curl_easy_setopt(curl_->handle, CURLOPT_SSL_SESSIONID_CACHE, options.session_id_cache ? ON : OFF);
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_SSL_SESSIONID_CACHE, options.session_id_cache ? ON : OFF);
 #endif
 }
 
 void Session::SetVerbose(const Verbose& verbose) {
-    curl_easy_setopt(curl_->handle, CURLOPT_VERBOSE, verbose.verbose ? ON : OFF);
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_VERBOSE, verbose.verbose ? ON : OFF);
 }
 
 void Session::SetInterface(const Interface& iface) {
     if (iface.str().empty()) {
-        curl_easy_setopt(curl_->handle, CURLOPT_INTERFACE, nullptr);
+        detail::CheckedSetOpt(curl_->handle, CURLOPT_INTERFACE, nullptr);
     } else {
-        curl_easy_setopt(curl_->handle, CURLOPT_INTERFACE, iface.c_str());
+        detail::CheckedSetOpt(curl_->handle, CURLOPT_INTERFACE, iface.c_str());
     }
 }
 
 void Session::SetLocalPort(const LocalPort& local_port) {
-    curl_easy_setopt(curl_->handle, CURLOPT_LOCALPORT, static_cast<long>(static_cast<uint16_t>(local_port)));
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_LOCALPORT, static_cast<long>(static_cast<uint16_t>(local_port)));
 }
 
 void Session::SetLocalPortRange(const LocalPortRange& local_port_range) {
-    curl_easy_setopt(curl_->handle, CURLOPT_LOCALPORTRANGE, static_cast<long>(static_cast<uint16_t>(local_port_range)));
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_LOCALPORTRANGE, static_cast<long>(static_cast<uint16_t>(local_port_range)));
 }
 
 void Session::SetHttpVersion(const HttpVersion& version) {
     switch (version.code) {
         case HttpVersionCode::VERSION_NONE:
-            curl_easy_setopt(curl_->handle, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_NONE);
+            detail::CheckedSetOpt(curl_->handle, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_NONE);
             break;
 
         case HttpVersionCode::VERSION_1_0:
-            curl_easy_setopt(curl_->handle, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_1_0);
+            detail::CheckedSetOpt(curl_->handle, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_1_0);
             break;
 
         case HttpVersionCode::VERSION_1_1:
-            curl_easy_setopt(curl_->handle, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_1_1);
+            detail::CheckedSetOpt(curl_->handle, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_1_1);
             break;
 
 #if LIBCURL_VERSION_NUM >= 0x072100 // 7.33.0
         case HttpVersionCode::VERSION_2_0:
-            curl_easy_setopt(curl_->handle, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_2_0);
+            detail::CheckedSetOpt(curl_->handle, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_2_0);
             break;
 #endif
 
 #if LIBCURL_VERSION_NUM >= 0x072F00 // 7.47.0
         case HttpVersionCode::VERSION_2_0_TLS:
-            curl_easy_setopt(curl_->handle, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_2TLS);
+            detail::CheckedSetOpt(curl_->handle, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_2TLS);
             break;
 #endif
 
 #if LIBCURL_VERSION_NUM >= 0x073100 // 7.49.0
         case HttpVersionCode::VERSION_2_0_PRIOR_KNOWLEDGE:
-            curl_easy_setopt(curl_->handle, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_2_PRIOR_KNOWLEDGE);
+            detail::CheckedSetOpt(curl_->handle, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_2_PRIOR_KNOWLEDGE);
             break;
 #endif
 
 #if LIBCURL_VERSION_NUM >= 0x074200 // 7.66.0
         case HttpVersionCode::VERSION_3_0:
-            curl_easy_setopt(curl_->handle, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_3);
+            detail::CheckedSetOpt(curl_->handle, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_3);
             break;
 #endif
 #if LIBCURL_VERSION_NUM >= 0x075701 // 7.87.1, but corresponds to 7.88.0 tag
         case HttpVersionCode::VERSION_3_0_ONLY:
-            curl_easy_setopt(curl_->handle, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_3ONLY);
+            detail::CheckedSetOpt(curl_->handle, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_3ONLY);
             break;
 #endif
 
@@ -756,12 +749,12 @@ void Session::SetHttpVersion(const HttpVersion& version) {
 
 void Session::SetRange(const Range& range) {
     const std::string range_str = range.str();
-    curl_easy_setopt(curl_->handle, CURLOPT_RANGE, range_str.c_str());
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_RANGE, range_str.c_str());
 }
 
 void Session::SetMultiRange(const MultiRange& multi_range) {
     const std::string multi_range_str = multi_range.str();
-    curl_easy_setopt(curl_->handle, CURLOPT_RANGE, multi_range_str.c_str());
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_RANGE, multi_range_str.c_str());
 }
 
 void Session::SetReserveSize(const ReserveSize& reserve_size) {
@@ -778,12 +771,12 @@ void Session::SetAcceptEncoding(AcceptEncoding&& accept_encoding) {
 
 cpr_off_t Session::GetDownloadFileLength() {
     cpr_off_t downloadFileLength = -1;
-    curl_easy_setopt(curl_->handle, CURLOPT_URL, url_.c_str());
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_URL, url_.c_str());
 
     prepareProxy();
 
-    curl_easy_setopt(curl_->handle, CURLOPT_HTTPGET, 1);
-    curl_easy_setopt(curl_->handle, CURLOPT_NOBODY, 1);
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_HTTPGET, 1);
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_NOBODY, 1);
     if (DoEasyPerform() == CURLE_OK) {
         // NOLINTNEXTLINE (google-runtime-int)
         long status_code{};
@@ -899,9 +892,9 @@ std::string Session::GetFullRequestUrl() {
 }
 
 void Session::PrepareDelete() {
-    curl_easy_setopt(curl_->handle, CURLOPT_HTTPGET, 0L);
-    curl_easy_setopt(curl_->handle, CURLOPT_NOBODY, 0L);
-    curl_easy_setopt(curl_->handle, CURLOPT_CUSTOMREQUEST, "DELETE");
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_HTTPGET, 0L);
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_NOBODY, 0L);
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_CUSTOMREQUEST, "DELETE");
     prepareCommon();
 }
 
@@ -909,76 +902,76 @@ void Session::PrepareGet() {
     // In case there is a body or payload for this request, we create a custom GET-Request since a
     // GET-Request with body is based on the HTTP RFC **not** a leagal request.
     if (hasBodyOrPayload()) {
-        curl_easy_setopt(curl_->handle, CURLOPT_NOBODY, 0L);
-        curl_easy_setopt(curl_->handle, CURLOPT_CUSTOMREQUEST, "GET");
+        detail::CheckedSetOpt(curl_->handle, CURLOPT_NOBODY, 0L);
+        detail::CheckedSetOpt(curl_->handle, CURLOPT_CUSTOMREQUEST, "GET");
     } else {
-        curl_easy_setopt(curl_->handle, CURLOPT_NOBODY, 0L);
-        curl_easy_setopt(curl_->handle, CURLOPT_CUSTOMREQUEST, nullptr);
-        curl_easy_setopt(curl_->handle, CURLOPT_HTTPGET, 1L);
+        detail::CheckedSetOpt(curl_->handle, CURLOPT_NOBODY, 0L);
+        detail::CheckedSetOpt(curl_->handle, CURLOPT_CUSTOMREQUEST, nullptr);
+        detail::CheckedSetOpt(curl_->handle, CURLOPT_HTTPGET, 1L);
     }
     prepareCommon();
 }
 
 void Session::PrepareHead() {
-    curl_easy_setopt(curl_->handle, CURLOPT_NOBODY, 1L);
-    curl_easy_setopt(curl_->handle, CURLOPT_CUSTOMREQUEST, nullptr);
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_NOBODY, 1L);
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_CUSTOMREQUEST, nullptr);
     prepareCommon();
 }
 
 void Session::PrepareOptions() {
-    curl_easy_setopt(curl_->handle, CURLOPT_NOBODY, 0L);
-    curl_easy_setopt(curl_->handle, CURLOPT_CUSTOMREQUEST, "OPTIONS");
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_NOBODY, 0L);
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_CUSTOMREQUEST, "OPTIONS");
     prepareCommon();
 }
 
 void Session::PreparePatch() {
-    curl_easy_setopt(curl_->handle, CURLOPT_NOBODY, 0L);
-    curl_easy_setopt(curl_->handle, CURLOPT_CUSTOMREQUEST, "PATCH");
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_NOBODY, 0L);
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_CUSTOMREQUEST, "PATCH");
     prepareCommon();
 }
 
 void Session::PreparePost() {
-    curl_easy_setopt(curl_->handle, CURLOPT_NOBODY, 0L);
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_NOBODY, 0L);
 
     // In case there is no body or payload set it to an empty post:
     if (hasBodyOrPayload()) {
-        curl_easy_setopt(curl_->handle, CURLOPT_CUSTOMREQUEST, nullptr);
+        detail::CheckedSetOpt(curl_->handle, CURLOPT_CUSTOMREQUEST, nullptr);
     } else {
-        curl_easy_setopt(curl_->handle, CURLOPT_POSTFIELDS, cbs_->readcb_.callback ? nullptr : "");
-        curl_easy_setopt(curl_->handle, CURLOPT_CUSTOMREQUEST, "POST");
+        detail::CheckedSetOpt(curl_->handle, CURLOPT_POSTFIELDS, cbs_->readcb_.callback ? nullptr : "");
+        detail::CheckedSetOpt(curl_->handle, CURLOPT_CUSTOMREQUEST, "POST");
     }
     prepareCommon();
 }
 
 void Session::PreparePut() {
-    curl_easy_setopt(curl_->handle, CURLOPT_NOBODY, 0L);
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_NOBODY, 0L);
     if (!hasBodyOrPayload() && cbs_->readcb_.callback) {
         /**
          * Yes, this one has to be CURLOPT_POSTFIELDS even if we are performing a PUT request.
          * In case we don't set this one, performing a POST-request with PUT won't work.
          * It in theory this only enforces the usage of the readcallback for POST requests, but works here as well.
          **/
-        curl_easy_setopt(curl_->handle, CURLOPT_POSTFIELDS, nullptr);
+        detail::CheckedSetOpt(curl_->handle, CURLOPT_POSTFIELDS, nullptr);
     }
-    curl_easy_setopt(curl_->handle, CURLOPT_CUSTOMREQUEST, "PUT");
-    curl_easy_setopt(curl_->handle, CURLOPT_RANGE, nullptr);
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_CUSTOMREQUEST, "PUT");
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_RANGE, nullptr);
     prepareCommon();
 }
 
 void Session::PrepareDownload(std::ofstream& file) {
-    curl_easy_setopt(curl_->handle, CURLOPT_NOBODY, 0L);
-    curl_easy_setopt(curl_->handle, CURLOPT_HTTPGET, 1);
-    curl_easy_setopt(curl_->handle, CURLOPT_WRITEFUNCTION, cpr::util::writeFileFunction);
-    curl_easy_setopt(curl_->handle, CURLOPT_WRITEDATA, &file);
-    curl_easy_setopt(curl_->handle, CURLOPT_CUSTOMREQUEST, nullptr);
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_NOBODY, 0L);
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_HTTPGET, 1);
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_WRITEFUNCTION, cpr::util::writeFileFunction);
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_WRITEDATA, &file);
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_CUSTOMREQUEST, nullptr);
 
     prepareCommonDownload();
 }
 
 void Session::PrepareDownload(const WriteCallback& write) {
-    curl_easy_setopt(curl_->handle, CURLOPT_NOBODY, 0L);
-    curl_easy_setopt(curl_->handle, CURLOPT_HTTPGET, 1);
-    curl_easy_setopt(curl_->handle, CURLOPT_CUSTOMREQUEST, nullptr);
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_NOBODY, 0L);
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_HTTPGET, 1);
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_CUSTOMREQUEST, nullptr);
 
     SetWriteCallback(write);
 
@@ -997,8 +990,8 @@ Response Session::Complete(CURLcode curl_error) {
 
 Response Session::CompleteDownload(CURLcode curl_error) {
     if (!cbs_->headercb_.callback) {
-        curl_easy_setopt(curl_->handle, CURLOPT_HEADERFUNCTION, nullptr);
-        curl_easy_setopt(curl_->handle, CURLOPT_HEADERDATA, 0);
+        detail::CheckedSetOpt(curl_->handle, CURLOPT_HEADERFUNCTION, nullptr);
+        detail::CheckedSetOpt(curl_->handle, CURLOPT_HEADERDATA, 0);
     }
 
     curl_slist* raw_cookies{nullptr};
@@ -1049,74 +1042,70 @@ void Session::prepareBodyPayloadOrMultipart() const {
 
     if (std::holds_alternative<cpr::Payload>(content_)) {
         const std::string payload = std::get<cpr::Payload>(content_).GetContent(*curl_);
-        curl_easy_setopt(curl_->handle, CURLOPT_POSTFIELDSIZE_LARGE, static_cast<curl_off_t>(payload.length()));
-        curl_easy_setopt(curl_->handle, CURLOPT_COPYPOSTFIELDS, payload.c_str());
+        detail::CheckedSetOpt(curl_->handle, CURLOPT_POSTFIELDSIZE_LARGE, static_cast<curl_off_t>(payload.length()));
+        detail::CheckedSetOpt(curl_->handle, CURLOPT_COPYPOSTFIELDS, payload.c_str());
     } else if (std::holds_alternative<cpr::Body>(content_)) {
         const std::string& body = std::get<cpr::Body>(content_).str();
-        curl_easy_setopt(curl_->handle, CURLOPT_POSTFIELDSIZE_LARGE, static_cast<curl_off_t>(body.length()));
-        curl_easy_setopt(curl_->handle, CURLOPT_COPYPOSTFIELDS, body.c_str());
+        detail::CheckedSetOpt(curl_->handle, CURLOPT_POSTFIELDSIZE_LARGE, static_cast<curl_off_t>(body.length()));
+        detail::CheckedSetOpt(curl_->handle, CURLOPT_COPYPOSTFIELDS, body.c_str());
     } else if (std::holds_alternative<cpr::BodyView>(content_)) {
         const std::string_view body = std::get<cpr::BodyView>(content_).str();
-        curl_easy_setopt(curl_->handle, CURLOPT_POSTFIELDSIZE_LARGE, static_cast<curl_off_t>(body.length()));
+        detail::CheckedSetOpt(curl_->handle, CURLOPT_POSTFIELDSIZE_LARGE, static_cast<curl_off_t>(body.length()));
         // NOLINTNEXTLINE (bugprone-suspicious-stringview-data-usage)
-        curl_easy_setopt(curl_->handle, CURLOPT_POSTFIELDS, body.data());
+        detail::CheckedSetOpt(curl_->handle, CURLOPT_POSTFIELDS, body.data());
     } else if (std::holds_alternative<cpr::Multipart>(content_)) {
-        // Make sure, we have a empty multipart to start with:
-        if (curl_->multipart) {
-            curl_mime_free(curl_->multipart);
-        }
-        curl_->multipart = curl_mime_init(curl_->handle);
+        // 全部构造成功前保留旧 MIME；任何失败由局部守卫回收新 MIME。
+        detail::MimeOwner mime = detail::CheckedMimeInit(curl_->handle);
 
         // Add all multipart pieces:
         const cpr::Multipart& multipart = std::get<cpr::Multipart>(content_);
         for (const Part& part : multipart.parts) {
             if (part.is_file) {
                 for (const File& file : part.files) {
-                    curl_mimepart* mimePart = curl_mime_addpart(curl_->multipart);
+                    curl_mimepart* mimePart = detail::CheckedMimeAddPart(mime.get());
                     if (!part.content_type.empty()) {
-                        curl_mime_type(mimePart, part.content_type.c_str());
+                        detail::CheckedMimeField(curl_mime_type, mimePart, part.content_type.c_str());
                     }
 
-                    curl_mime_filedata(mimePart, file.filepath.c_str());
-                    curl_mime_name(mimePart, part.name.c_str());
+                    detail::CheckedMimeField(curl_mime_filedata, mimePart, file.filepath.c_str());
+                    detail::CheckedMimeField(curl_mime_name, mimePart, part.name.c_str());
 
                     if (file.hasOverridenFilename()) {
-                        curl_mime_filename(mimePart, file.overriden_filename.c_str());
+                        detail::CheckedMimeField(curl_mime_filename, mimePart, file.overriden_filename.c_str());
                     } else {
                         // NOLINTNEXTLINE (misc-include-cleaner)
-                        curl_mime_filename(mimePart, fs::path(file.filepath).filename().string().c_str());
+                        detail::CheckedMimeField(curl_mime_filename, mimePart, fs::path(file.filepath).filename().string().c_str());
                     }
                 }
             } else {
-                curl_mimepart* mimePart = curl_mime_addpart(curl_->multipart);
+                curl_mimepart* mimePart = detail::CheckedMimeAddPart(mime.get());
                 if (!part.content_type.empty()) {
-                    curl_mime_type(mimePart, part.content_type.c_str());
+                    detail::CheckedMimeField(curl_mime_type, mimePart, part.content_type.c_str());
                 }
                 if (part.stream) {
                     auto stream = std::make_unique<MultipartStream>(*part.stream);
-                    curl_mime_name(mimePart, part.name.c_str());
+                    detail::CheckedMimeField(curl_mime_name, mimePart, part.name.c_str());
                     if (!stream->filename.empty()) {
-                        curl_mime_filename(mimePart, stream->filename.c_str());
+                        detail::CheckedMimeField(curl_mime_filename, mimePart, stream->filename.c_str());
                     }
-                    const CURLcode result = curl_mime_data_cb(mimePart, stream->read.size, ReadMultipartStream, stream->seek ? SeekMultipartStream : nullptr, FreeMultipartStream, stream.get());
-                    if (result != CURLE_OK) {
-                        throw std::runtime_error(curl_easy_strerror(result));
-                    }
+                    detail::CheckedMimeField(curl_mime_data_cb, mimePart, stream->read.size, ReadMultipartStream, stream->seek ? SeekMultipartStream : nullptr, FreeMultipartStream, stream.get());
                     // The MIME part now owns the callback state, including any captured resources.
                     (void) stream.release(); // NOLINT(bugprone-unused-return-value) Ownership was transferred to libcurl.
                 } else if (part.is_buffer) {
                     // Do not use formdata, to prevent having to use reinterpreter_cast:
-                    curl_mime_name(mimePart, part.name.c_str());
-                    curl_mime_data(mimePart, part.data, part.datalen);
-                    curl_mime_filename(mimePart, part.value.c_str());
+                    detail::CheckedMimeField(curl_mime_name, mimePart, part.name.c_str());
+                    detail::CheckedMimeField(curl_mime_data, mimePart, part.data, part.datalen);
+                    detail::CheckedMimeField(curl_mime_filename, mimePart, part.value.c_str());
                 } else {
-                    curl_mime_name(mimePart, part.name.c_str());
-                    curl_mime_data(mimePart, part.value.c_str(), CURL_ZERO_TERMINATED);
+                    detail::CheckedMimeField(curl_mime_name, mimePart, part.name.c_str());
+                    detail::CheckedMimeField(curl_mime_data, mimePart, part.value.c_str(), CURL_ZERO_TERMINATED);
                 }
             }
         }
 
-        curl_easy_setopt(curl_->handle, CURLOPT_MIMEPOST, curl_->multipart);
+        detail::CheckedSetOpt(curl_->handle, CURLOPT_MIMEPOST, mime.get());
+        curl_mime_free(curl_->multipart);
+        curl_->multipart = mime.release();
     }
 }
 
@@ -1182,12 +1171,12 @@ void Session::SetCancellationParam(std::shared_ptr<std::atomic_bool> param) {
     cbs_->cancellationcb_ = CancellationCallback{std::move(param)};
     isCancellable = true;
 #if LIBCURL_VERSION_NUM < 0x072000 // 7.32.0
-    curl_easy_setopt(curl_->handle, CURLOPT_PROGRESSFUNCTION, cpr::util::progressUserFunction<CancellationCallback>);
-    curl_easy_setopt(curl_->handle, CURLOPT_PROGRESSDATA, &cbs_->cancellationcb_);
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_PROGRESSFUNCTION, cpr::util::progressUserFunction<CancellationCallback>);
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_PROGRESSDATA, &cbs_->cancellationcb_);
 #else
-    curl_easy_setopt(curl_->handle, CURLOPT_XFERINFOFUNCTION, cpr::util::progressUserFunction<CancellationCallback>);
-    curl_easy_setopt(curl_->handle, CURLOPT_XFERINFODATA, &cbs_->cancellationcb_);
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_XFERINFOFUNCTION, cpr::util::progressUserFunction<CancellationCallback>);
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_XFERINFODATA, &cbs_->cancellationcb_);
 #endif
-    curl_easy_setopt(curl_->handle, CURLOPT_NOPROGRESS, 0L);
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_NOPROGRESS, 0L);
 }
 } // namespace cpr
