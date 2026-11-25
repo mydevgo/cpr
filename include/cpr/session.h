@@ -48,6 +48,10 @@
 
 namespace cpr {
 
+namespace detail {
+struct SafeCallbacks;
+}
+
 using AsyncResponse = AsyncWrapper<Response>;
 using Content = std::variant<std::monostate, cpr::Payload, cpr::Body, cpr::BodyView, cpr::Multipart>;
 
@@ -269,6 +273,7 @@ class Session : public std::enable_shared_from_this<Session> {
 
 
     struct Callbacks {
+        Callbacks();
         /**
          * Will be set by the read callback.
          * Ensures that the "Transfer-Encoding" is set to "chunked", if not overriden in header_.
@@ -280,6 +285,7 @@ class Session : public std::enable_shared_from_this<Session> {
         DebugCallback debugcb_;
         CancellationCallback cancellationcb_;
         ServerSentEventCallback ssecb_;
+        std::shared_ptr<detail::SafeCallbacks> safety_; ///< 不依赖已安装私有头的稳定回调状态。
     };
 
     std::unique_ptr<Callbacks> cbs_{std::make_unique<Callbacks>()};

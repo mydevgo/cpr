@@ -11,7 +11,7 @@ namespace cpr::testing {
 namespace {
 thread_local CURLoption s_option = static_cast<CURLoption>(0);
 thread_local CURLcode s_code = CURLE_OK;
-thread_local std::array<int, 5> s_counts{};
+thread_local std::array<int, 6> s_counts{};
 } // namespace
 void FailSetOpt(CURLoption option, CURLcode code) {
     s_option = option;

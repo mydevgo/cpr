@@ -15,8 +15,22 @@
 
 头列表和 MIME 先在局部资源守卫中构造，完全配置成功后替换 Session 持有的资源。准备失败立即抛错，不发送字段缺失的请求。对象可安全销毁；调用方不能将部分配置失败的 Session 当成已经完整应用新参数，推荐销毁后重建。成功请求保持上游语义。
 
+## C 回调边界
+
+Session 为普通读写、响应头、默认字符串、文件下载、进度/取消、调试及 SSE 回调持有稳定上下文。流式 multipart 的读/定位也共享该次传输的首个失败记录。每次准备请求重置状态，`Complete` 和 `CompleteDownload` 将它写入新增的 `Response::callback_failure`，原 `Response::error` 保留 curl 传输结果。
+
+| CallbackFailure | 含义 |
+| --- | --- |
+| None | 未记录本地回调故障；用户返回中止仍可有 curl 错误 |
+| Exception | 用户回调或默认字符串接收器抛异常 |
+| SizeOverflow | size/count 乘积或文件流长度不能表示 |
+| InvalidReadSize | 读回调报告长度超过提供容量 |
+| FileWrite | 文件流 failbit/badbit 或写入抛异常 |
+
+所有 C 入口在触碰数据前检查长度，并隔离 C++ 异常。读失败返回 `CURL_READFUNC_ABORT`，头/写失败返回零，进度失败返回 1。调试回调异常只隔离并记录；curl 不保证根据调试回调返回值中止，所以该场景允许 curl 成功与本地回调失败同时存在。原 `cpr::util` 回调签名保持不变，也执行安全边界；其旧签名没有状态参数，独立调用时不提供 Session 的失败记录。
+
 ## 构建与兼容
 
-新增错误传播和运行库导出要求头文件与 DLL 配套重建。消费方必须重新编译链接，不承诺与旧 DLL ABI 兼容。此补丁不改变 curl 基线，不替代调用方的 TLS、代理、URL、取消和限额策略。
+新增错误传播、Response 字段、Session 内部状态和运行库导出要求头文件与 DLL 配套重建。消费方必须重新编译链接，不承诺与旧 DLL ABI 兼容。此补丁不改变 curl 基线，不替代调用方的 TLS、代理、URL、取消和限额策略。
 
 `CPR_BUILD_QT_HTTP_SAFETY_TESTS=ON` 只用于隔离故障测试，必须同时关闭 `CPR_ENABLE_INSTALL`。故障控制仅编译进测试 DLL，控制头不安装；正式包显式关闭该选项。`test/qt_http_safety/verify_setup.py` 使用回环计数服务，按子进程记录退出码和实际请求，Release 检查不依赖 assert。

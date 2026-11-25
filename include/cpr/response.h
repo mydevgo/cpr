@@ -34,6 +34,7 @@ class Response {
     double elapsed{};
     Cookies cookies;
     Error error;
+    CallbackFailure callback_failure{CallbackFailure::None}; ///< 独立的 C 回调失败原因。
     std::string raw_header;
     std::string status_line;
     std::string reason;

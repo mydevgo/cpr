@@ -29,7 +29,11 @@ int progressUserFunction(const T* progress, cpr_pf_arg_t dltotal, cpr_pf_arg_t d
 #ifdef CURL_PROGRESSFUNC_CONTINUE // Not always defined. Ref: https://github.com/libcpr/cpr/issues/932
     static_assert(cancel_retval != CURL_PROGRESSFUNC_CONTINUE);
 #endif // CURL_PROGRESSFUNC_CONTINUE
-    return (*progress)(dltotal, dlnow, ultotal, ulnow) ? 0 : cancel_retval;
+    try {
+        return (*progress)(dltotal, dlnow, ultotal, ulnow) ? 0 : cancel_retval;
+    } catch (...) {
+        return cancel_retval;
+    }
 }
 int debugUserFunction(CURL* handle, curl_infotype type, char* data, size_t size, const DebugCallback* debug);
 std::vector<std::string> split(const std::string& to_split, char delimiter);

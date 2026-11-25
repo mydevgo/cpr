@@ -13,6 +13,7 @@ add_library(cpr
         curlholder.cpp
         qt_http_safety.cpp
         detail/checked_curl.cpp
+        safe_callbacks.cpp
         error.cpp
         file.cpp
         multipart.cpp

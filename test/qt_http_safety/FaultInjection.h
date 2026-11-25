@@ -19,7 +19,7 @@
     } while (false)
 
 namespace cpr::testing {
-enum class FailurePoint { EasyInit, HeaderAppend, MimeInit, MimeAddPart, MimeField };
+enum class FailurePoint { EasyInit, HeaderAppend, MimeInit, MimeAddPart, MimeField, StringAppend };
 CPR_EXPORT void FailSetOpt(CURLoption option, CURLcode code);
 CPR_EXPORT void FailNthAllocation(FailurePoint point, int count);
 CPR_EXPORT void ResetFailures();

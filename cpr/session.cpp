@@ -1,5 +1,6 @@
 #include "cpr/session.h"
 #include "detail/checked_curl.h"
+#include "detail/safe_callbacks.h"
 
 #include <array>
 #include <atomic>
@@ -68,36 +69,6 @@
 #endif
 
 
-// NOLINTNEXTLINE(misc-use-anonymous-namespace) LLVM prefers static callbacks.
-static size_t ReadMultipartStream(char* buffer, size_t size, size_t count, void* userdata) noexcept {
-    const auto& stream = *static_cast<cpr::MultipartStream*>(userdata);
-    const size_t capacity = size * count;
-    size_t bytes = capacity;
-    try {
-        if (!stream.read.callback || !stream.read(buffer, bytes) || bytes > capacity) {
-            return CURL_READFUNC_ABORT;
-        }
-        return bytes;
-    } catch (...) {
-        return CURL_READFUNC_ABORT;
-    }
-}
-
-// NOLINTNEXTLINE(misc-use-anonymous-namespace) LLVM prefers static callbacks.
-static int SeekMultipartStream(void* userdata, curl_off_t offset, int origin) noexcept {
-    const auto& stream = *static_cast<cpr::MultipartStream*>(userdata);
-    try {
-        return stream.seek(offset, origin) ? CURL_SEEKFUNC_OK : CURL_SEEKFUNC_FAIL;
-    } catch (...) {
-        return CURL_SEEKFUNC_FAIL;
-    }
-}
-
-// NOLINTNEXTLINE(misc-use-anonymous-namespace) LLVM prefers static callbacks.
-static void FreeMultipartStream(void* userdata) noexcept {
-    delete static_cast<cpr::MultipartStream*>(userdata);
-}
-
 namespace cpr {
 // Ignored here since libcurl reqires a long:
 // NOLINTNEXTLINE(google-runtime-int)
@@ -163,7 +134,22 @@ void Session::SetBearer(const Bearer& token) {
 }
 #endif
 
+Session::Callbacks::Callbacks() : safety_(std::make_shared<detail::SafeCallbacks>()) {
+    safety_->read = {&readcb_, &safety_->failure};
+    safety_->header = {&headercb_, &safety_->failure};
+    safety_->write = {&writecb_, &safety_->failure};
+    safety_->progress = {&progresscb_, &safety_->failure};
+    safety_->cancellation = {&cancellationcb_, &safety_->failure};
+    safety_->debug = {&debugcb_, &safety_->failure};
+    safety_->sse = {&ssecb_, &safety_->failure};
+    safety_->body = {nullptr, &safety_->failure};
+    safety_->rawHeader = {nullptr, &safety_->failure};
+    safety_->file = {nullptr, &safety_->failure};
+}
+
 Session::Session() : curl_(new CurlHolder()) {
+    cbs_->safety_->body.callback = &response_string_;
+    cbs_->safety_->rawHeader.callback = &header_string_;
     // Set up some sensible defaults
     const curl_version_info_data* version_info = curl_version_info(CURLVERSION_NOW);
     const std::string version = "curl/" + std::string{version_info->version};
@@ -200,6 +186,7 @@ Response Session::makeDownloadRequest() {
 }
 
 void Session::prepareCommonShared() {
+    cbs_->safety_->failure = CallbackFailure::None;
     assert(curl_->handle);
 
     // Set Header:
@@ -261,14 +248,14 @@ void Session::prepareCommon() {
     prepareBodyPayloadOrMultipart();
 
     if (!cbs_->writecb_.callback && !cbs_->ssecb_.callback) {
-        detail::CheckedSetOpt(curl_->handle, CURLOPT_WRITEFUNCTION, cpr::util::writeFunction);
-        detail::CheckedSetOpt(curl_->handle, CURLOPT_WRITEDATA, &response_string_);
+        detail::CheckedSetOpt(curl_->handle, CURLOPT_WRITEFUNCTION, detail::SafeStringWrite);
+        detail::CheckedSetOpt(curl_->handle, CURLOPT_WRITEDATA, &cbs_->safety_->body);
     }
 
     header_string_.clear();
     if (!cbs_->headercb_.callback) {
-        detail::CheckedSetOpt(curl_->handle, CURLOPT_HEADERFUNCTION, cpr::util::writeFunction);
-        detail::CheckedSetOpt(curl_->handle, CURLOPT_HEADERDATA, &header_string_);
+        detail::CheckedSetOpt(curl_->handle, CURLOPT_HEADERFUNCTION, detail::SafeStringWrite);
+        detail::CheckedSetOpt(curl_->handle, CURLOPT_HEADERDATA, &cbs_->safety_->rawHeader);
     }
 }
 
@@ -280,11 +267,11 @@ void Session::prepareCommonDownload() {
 
     header_string_.clear();
     if (cbs_->headercb_.callback) {
-        detail::CheckedSetOpt(curl_->handle, CURLOPT_HEADERFUNCTION, cpr::util::headerUserFunction);
-        detail::CheckedSetOpt(curl_->handle, CURLOPT_HEADERDATA, &cbs_->headercb_);
+        detail::CheckedSetOpt(curl_->handle, CURLOPT_HEADERFUNCTION, detail::SafeHeader);
+        detail::CheckedSetOpt(curl_->handle, CURLOPT_HEADERDATA, &cbs_->safety_->header);
     } else {
-        detail::CheckedSetOpt(curl_->handle, CURLOPT_HEADERFUNCTION, cpr::util::writeFunction);
-        detail::CheckedSetOpt(curl_->handle, CURLOPT_HEADERDATA, &header_string_);
+        detail::CheckedSetOpt(curl_->handle, CURLOPT_HEADERFUNCTION, detail::SafeStringWrite);
+        detail::CheckedSetOpt(curl_->handle, CURLOPT_HEADERDATA, &cbs_->safety_->rawHeader);
     }
 }
 
@@ -332,27 +319,27 @@ void Session::SetReadCallback(const ReadCallback& read) {
     cbs_->readcb_ = read;
     detail::CheckedSetOpt(curl_->handle, CURLOPT_INFILESIZE_LARGE, read.size);
     detail::CheckedSetOpt(curl_->handle, CURLOPT_POSTFIELDSIZE_LARGE, read.size);
-    detail::CheckedSetOpt(curl_->handle, CURLOPT_READFUNCTION, cpr::util::readUserFunction);
-    detail::CheckedSetOpt(curl_->handle, CURLOPT_READDATA, &cbs_->readcb_);
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_READFUNCTION, detail::SafeRead);
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_READDATA, &cbs_->safety_->read);
     chunkedTransferEncoding_ = read.size == -1;
 }
 
 void Session::SetHeaderCallback(const HeaderCallback& header) {
-    detail::CheckedSetOpt(curl_->handle, CURLOPT_HEADERFUNCTION, cpr::util::headerUserFunction);
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_HEADERFUNCTION, detail::SafeHeader);
     cbs_->headercb_ = header;
-    detail::CheckedSetOpt(curl_->handle, CURLOPT_HEADERDATA, &cbs_->headercb_);
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_HEADERDATA, &cbs_->safety_->header);
 }
 
 void Session::SetWriteCallback(const WriteCallback& write) {
-    detail::CheckedSetOpt(curl_->handle, CURLOPT_WRITEFUNCTION, cpr::util::writeUserFunction);
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_WRITEFUNCTION, detail::SafeWrite);
     cbs_->writecb_ = write;
-    detail::CheckedSetOpt(curl_->handle, CURLOPT_WRITEDATA, &cbs_->writecb_);
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_WRITEDATA, &cbs_->safety_->write);
 }
 
 void Session::SetServerSentEventCallback(const ServerSentEventCallback& sse) {
-    detail::CheckedSetOpt(curl_->handle, CURLOPT_WRITEFUNCTION, cpr::util::writeSSEFunction);
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_WRITEFUNCTION, detail::SafeSseWrite);
     cbs_->ssecb_ = sse;
-    detail::CheckedSetOpt(curl_->handle, CURLOPT_WRITEDATA, &cbs_->ssecb_);
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_WRITEDATA, &cbs_->safety_->sse);
 }
 
 void Session::SetProgressCallback(const ProgressCallback& progress) {
@@ -362,19 +349,19 @@ void Session::SetProgressCallback(const ProgressCallback& progress) {
         return;
     }
 #if LIBCURL_VERSION_NUM < 0x072000 // 7.32.0
-    detail::CheckedSetOpt(curl_->handle, CURLOPT_PROGRESSFUNCTION, cpr::util::progressUserFunction<ProgressCallback>);
-    detail::CheckedSetOpt(curl_->handle, CURLOPT_PROGRESSDATA, &cbs_->progresscb_);
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_PROGRESSFUNCTION, detail::SafeProgress<ProgressCallback>);
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_PROGRESSDATA, &cbs_->safety_->progress);
 #else
-    detail::CheckedSetOpt(curl_->handle, CURLOPT_XFERINFOFUNCTION, cpr::util::progressUserFunction<ProgressCallback>);
-    detail::CheckedSetOpt(curl_->handle, CURLOPT_XFERINFODATA, &cbs_->progresscb_);
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_XFERINFOFUNCTION, detail::SafeProgress<ProgressCallback>);
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_XFERINFODATA, &cbs_->safety_->progress);
 #endif
     detail::CheckedSetOpt(curl_->handle, CURLOPT_NOPROGRESS, 0L);
 }
 
 void Session::SetDebugCallback(const DebugCallback& debug) {
-    detail::CheckedSetOpt(curl_->handle, CURLOPT_DEBUGFUNCTION, cpr::util::debugUserFunction);
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_DEBUGFUNCTION, detail::SafeDebug);
     cbs_->debugcb_ = debug;
-    detail::CheckedSetOpt(curl_->handle, CURLOPT_DEBUGDATA, &cbs_->debugcb_);
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_DEBUGDATA, &cbs_->safety_->debug);
     detail::CheckedSetOpt(curl_->handle, CURLOPT_VERBOSE, 1L);
 }
 
@@ -959,10 +946,11 @@ void Session::PreparePut() {
 }
 
 void Session::PrepareDownload(std::ofstream& file) {
+    cbs_->safety_->file.callback = &file;
     detail::CheckedSetOpt(curl_->handle, CURLOPT_NOBODY, 0L);
     detail::CheckedSetOpt(curl_->handle, CURLOPT_HTTPGET, 1);
-    detail::CheckedSetOpt(curl_->handle, CURLOPT_WRITEFUNCTION, cpr::util::writeFileFunction);
-    detail::CheckedSetOpt(curl_->handle, CURLOPT_WRITEDATA, &file);
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_WRITEFUNCTION, detail::SafeFileWrite);
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_WRITEDATA, &cbs_->safety_->file);
     detail::CheckedSetOpt(curl_->handle, CURLOPT_CUSTOMREQUEST, nullptr);
 
     prepareCommonDownload();
@@ -985,7 +973,9 @@ Response Session::Complete(CURLcode curl_error) {
     curl_slist_free_all(raw_cookies);
 
     std::string errorMsg = curl_->error.data();
-    return Response(curl_, std::move(response_string_), std::move(header_string_), std::move(cookies), Error(curl_error, std::move(errorMsg)));
+    Response response(curl_, std::move(response_string_), std::move(header_string_), std::move(cookies), Error(curl_error, std::move(errorMsg)));
+    response.callback_failure = cbs_->safety_->failure;
+    return response;
 }
 
 Response Session::CompleteDownload(CURLcode curl_error) {
@@ -1000,7 +990,9 @@ Response Session::CompleteDownload(CURLcode curl_error) {
     curl_slist_free_all(raw_cookies);
     std::string errorMsg = curl_->error.data();
 
-    return Response(curl_, "", std::move(header_string_), std::move(cookies), Error(curl_error, std::move(errorMsg)));
+    Response response(curl_, "", std::move(header_string_), std::move(cookies), Error(curl_error, std::move(errorMsg)));
+    response.callback_failure = cbs_->safety_->failure;
+    return response;
 }
 
 void Session::AddInterceptor(const std::shared_ptr<Interceptor>& pinterceptor) {
@@ -1083,12 +1075,12 @@ void Session::prepareBodyPayloadOrMultipart() const {
                     detail::CheckedMimeField(curl_mime_type, mimePart, part.content_type.c_str());
                 }
                 if (part.stream) {
-                    auto stream = std::make_unique<MultipartStream>(*part.stream);
+                    auto stream = std::make_unique<detail::MultipartCallbackContext>(detail::MultipartCallbackContext{*part.stream, &cbs_->safety_->failure});
                     detail::CheckedMimeField(curl_mime_name, mimePart, part.name.c_str());
-                    if (!stream->filename.empty()) {
-                        detail::CheckedMimeField(curl_mime_filename, mimePart, stream->filename.c_str());
+                    if (!stream->stream.filename.empty()) {
+                        detail::CheckedMimeField(curl_mime_filename, mimePart, stream->stream.filename.c_str());
                     }
-                    detail::CheckedMimeField(curl_mime_data_cb, mimePart, stream->read.size, ReadMultipartStream, stream->seek ? SeekMultipartStream : nullptr, FreeMultipartStream, stream.get());
+                    detail::CheckedMimeField(curl_mime_data_cb, mimePart, stream->stream.read.size, detail::SafeMultipartRead, stream->stream.seek ? detail::SafeMultipartSeek : nullptr, detail::FreeMultipartContext, stream.get());
                     // The MIME part now owns the callback state, including any captured resources.
                     (void) stream.release(); // NOLINT(bugprone-unused-return-value) Ownership was transferred to libcurl.
                 } else if (part.is_buffer) {
@@ -1171,11 +1163,11 @@ void Session::SetCancellationParam(std::shared_ptr<std::atomic_bool> param) {
     cbs_->cancellationcb_ = CancellationCallback{std::move(param)};
     isCancellable = true;
 #if LIBCURL_VERSION_NUM < 0x072000 // 7.32.0
-    detail::CheckedSetOpt(curl_->handle, CURLOPT_PROGRESSFUNCTION, cpr::util::progressUserFunction<CancellationCallback>);
-    detail::CheckedSetOpt(curl_->handle, CURLOPT_PROGRESSDATA, &cbs_->cancellationcb_);
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_PROGRESSFUNCTION, detail::SafeProgress<CancellationCallback>);
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_PROGRESSDATA, &cbs_->safety_->cancellation);
 #else
-    detail::CheckedSetOpt(curl_->handle, CURLOPT_XFERINFOFUNCTION, cpr::util::progressUserFunction<CancellationCallback>);
-    detail::CheckedSetOpt(curl_->handle, CURLOPT_XFERINFODATA, &cbs_->cancellationcb_);
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_XFERINFOFUNCTION, detail::SafeProgress<CancellationCallback>);
+    detail::CheckedSetOpt(curl_->handle, CURLOPT_XFERINFODATA, &cbs_->safety_->cancellation);
 #endif
     detail::CheckedSetOpt(curl_->handle, CURLOPT_NOPROGRESS, 0L);
 }

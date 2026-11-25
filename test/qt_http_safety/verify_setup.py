@@ -13,6 +13,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--exe', required=True)
     parser.add_argument('--output', required=True)
+    parser.add_argument('--suite', choices=['setup', 'callback'], default='setup')
     args = parser.parse_args()
     records = []
     lock = threading.Lock()
@@ -23,6 +24,12 @@ def main():
             with lock:
                 records.append({'method': self.command, 'headers': dict(self.headers),
                                 'body': data.decode('latin1')})
+            if self.path == '/redirect307':
+                self.send_response(307)
+                self.send_header('Location', '/echo')
+                self.send_header('Content-Length', '0')
+                self.end_headers()
+                return
             self.send_response(200)
             self.send_header('Content-Length', '2')
             self.end_headers()
@@ -46,6 +53,14 @@ def main():
     cases += [(f'mime-part-{i}', 'POST') for i in range(1, 5)]
     cases += [(f'mime-field-{i}', 'POST') for i in range(1, 16)]
     cases += [('success', method) for method in methods] + [('success-multipart', 'POST')]
+    if args.suite == 'callback':
+        cases = [(scenario, 'POST' if 'read' in scenario or 'multipart' in scenario else 'GET')
+                 for scenario in ['write', 'header', 'progress', 'read', 'oversize-read',
+                                  'multipart-read', 'multipart-oversize', 'multipart-seek',
+                                  'allocation', 'allocation-body', 'file', 'file-exception', 'debug',
+                                  'cancellation-progress', 'legacy',
+                                  'overflow-read', 'overflow-header', 'overflow-write',
+                                  'overflow-string', 'overflow-file']]
     results = []
     try:
         with tempfile.TemporaryDirectory() as directory:
@@ -56,8 +71,9 @@ def main():
                     before = len(records)
                 try:
                     run = subprocess.run([args.exe, scenario,
-                                          f'http://127.0.0.1:{server.server_port}/echo',
-                                          method, str(source)], capture_output=True, text=True, timeout=10)
+                                          f'http://127.0.0.1:{server.server_port}/' + ('redirect307' if scenario == 'multipart-seek' else 'echo'),
+                                          method, str(source)], capture_output=True, text=True,
+                                         encoding='utf-8', errors='replace', timeout=10)
                 except subprocess.TimeoutExpired as error:
                     run = subprocess.CompletedProcess(error.cmd, 124,
                                                       (error.stdout or b'').decode(errors='replace'),
@@ -65,7 +81,7 @@ def main():
                 with lock:
                     received = records[before:]
                 expected = int(scenario.startswith('success'))
-                passed = run.returncode == 0 and len(received) == expected
+                passed = run.returncode == 0 and (args.suite == 'callback' or len(received) == expected)
                 if received and expected:
                     request = received[0]
                     passed &= request['method'] == method

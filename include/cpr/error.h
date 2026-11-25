@@ -10,6 +10,15 @@
 
 namespace cpr {
 
+/** @brief C 回调失败原因，与 curl 传输错误独立保留。 */
+enum class CallbackFailure {
+    None,            ///< 未记录本地回调失败。
+    Exception,       ///< 回调或默认接收器抛出异常。
+    SizeOverflow,    ///< 长度乘法或目标类型不可表示。
+    InvalidReadSize, ///< 读取报告长度超过提供容量。
+    FileWrite        ///< 文件流写入失败。
+};
+
 /**
  * cpr error codes that match the ones found inside 'curl.h'.
  * These error codes only include relevant error codes meaning no support for e.g. FTP errors since cpr does only support HTTP.

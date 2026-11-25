@@ -5,6 +5,7 @@
 #include "cpr/curlholder.h"
 #include "cpr/secure_string.h"
 #include "cpr/sse.h"
+#include "detail/safe_callbacks.h"
 #include <algorithm>
 #include <cctype>
 #include <chrono>
@@ -128,40 +129,38 @@ std::vector<std::string> split(const std::string& to_split, char delimiter) {
 }
 
 size_t readUserFunction(char* ptr, size_t size, size_t nitems, const ReadCallback* read) {
-    size *= nitems;
-    return (*read)(ptr, size) ? size : CURL_READFUNC_ABORT;
+    detail::ReadCallbackContext context{read, nullptr};
+    return detail::SafeRead(ptr, size, nitems, &context);
 }
 
 size_t headerUserFunction(char* ptr, size_t size, size_t nmemb, const HeaderCallback* header) {
-    size *= nmemb;
-    return (*header)({ptr, size}) ? size : 0;
+    detail::HeaderCallbackContext context{header, nullptr};
+    return detail::SafeHeader(ptr, size, nmemb, &context);
 }
 
 size_t writeFunction(char* ptr, size_t size, size_t nmemb, void* data) {
-    size *= nmemb;
-    static_cast<std::string*>(data)->append(ptr, size);
-    return size;
+    detail::StringCallbackContext context{static_cast<std::string*>(data), nullptr};
+    return detail::SafeStringWrite(ptr, size, nmemb, &context);
 }
 
 size_t writeFileFunction(char* ptr, size_t size, size_t nmemb, std::ofstream* file) {
-    size *= nmemb;
-    file->write(ptr, static_cast<std::streamsize>(size));
-    return size;
+    detail::FileCallbackContext context{file, nullptr};
+    return detail::SafeFileWrite(ptr, size, nmemb, &context);
 }
 
 size_t writeUserFunction(char* ptr, size_t size, size_t nmemb, const WriteCallback* write) {
-    size *= nmemb;
-    return (*write)({ptr, size}) ? size : 0;
+    detail::WriteCallbackContext context{write, nullptr};
+    return detail::SafeWrite(ptr, size, nmemb, &context);
 }
 
 size_t writeSSEFunction(char* ptr, size_t size, size_t nmemb, ServerSentEventCallback* sse) {
-    size *= nmemb;
-    return sse->handleData({ptr, size}) ? size : 0;
+    detail::SseCallbackContext context{sse, nullptr};
+    return detail::SafeSseWrite(ptr, size, nmemb, &context);
 }
 
-int debugUserFunction(CURL* /*handle*/, curl_infotype type, char* data, size_t size, const DebugCallback* debug) {
-    (*debug)(static_cast<DebugCallback::InfoType>(type), std::string(data, size));
-    return 0;
+int debugUserFunction(CURL* handle, curl_infotype type, char* data, size_t size, const DebugCallback* debug) {
+    detail::DebugCallbackContext context{debug, nullptr};
+    return detail::SafeDebug(handle, type, data, size, &context);
 }
 
 /**
