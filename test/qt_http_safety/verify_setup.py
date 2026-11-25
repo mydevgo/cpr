@@ -53,6 +53,7 @@ def main():
     cases += [(f'mime-part-{i}', 'POST') for i in range(1, 5)]
     cases += [(f'mime-field-{i}', 'POST') for i in range(1, 16)]
     cases += [('success', method) for method in methods] + [('success-multipart', 'POST')]
+    cases += [(scenario, 'GET') for scenario in ['success-tls-default', 'tls-status', 'tls-peer', 'tls-host', 'tls-option']]
     if args.suite == 'callback':
         cases = [(scenario, 'POST' if 'read' in scenario or 'multipart' in scenario else 'GET')
                  for scenario in ['write', 'header', 'progress', 'read', 'oversize-read',

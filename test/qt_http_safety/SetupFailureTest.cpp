@@ -47,6 +47,20 @@ cpr::SetupStage ConfigureFailure(cpr::Session& session, const std::string& scena
     using cpr::testing::FailurePoint;
     cpr::SetupStage expected = cpr::SetupStage::Option;
     session.PrepareGet();
+    if (scenario == "success-tls-default" || scenario.rfind("tls-", 0) == 0) {
+        cpr::SslOptions options;
+        if (scenario == "tls-status")
+            options.verify_status = true;
+        if (scenario == "success-tls-default")
+            FailSetOpt(CURLOPT_SSL_VERIFYSTATUS, CURLE_OUT_OF_MEMORY);
+        if (scenario == "tls-peer")
+            FailSetOpt(CURLOPT_SSL_VERIFYPEER, CURLE_OUT_OF_MEMORY);
+        if (scenario == "tls-host")
+            FailSetOpt(CURLOPT_SSL_VERIFYHOST, CURLE_OUT_OF_MEMORY);
+        if (scenario == "tls-option")
+            FailSetOpt(CURLOPT_SSLVERSION, CURLE_OUT_OF_MEMORY);
+        session.SetSslOptions(options);
+    }
     if (scenario == "timeout") {
         FailSetOpt(CURLOPT_TIMEOUT_MS, CURLE_OUT_OF_MEMORY);
         session.SetTimeout(cpr::Timeout{100});
@@ -111,7 +125,10 @@ int main(int argc, char** argv) {
         CHECK_TEST(response.status_code == 200);
         CHECK_TEST(response.error.code == cpr::ErrorCode::OK);
     } catch (const cpr::SetupError& error) {
-        caught = error.GetStage() == expected && error.GetCurlCode() == CURLE_OUT_OF_MEMORY;
+        const CURLcode expectedCode = scenario == "tls-status" ? CURLE_NOT_BUILT_IN : CURLE_OUT_OF_MEMORY;
+        caught = error.GetStage() == expected && error.GetCurlCode() == expectedCode;
+        if (scenario == "tls-status")
+            caught = caught && error.GetOption() == CURLOPT_SSL_VERIFYSTATUS;
         CHECK_TEST(std::string(error.what()) == "cpr request setup failed");
         if (scenario == "timeout")
             caught = caught && error.GetOption() == CURLOPT_TIMEOUT_MS;

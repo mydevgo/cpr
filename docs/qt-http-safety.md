@@ -33,4 +33,6 @@ Session 为普通读写、响应头、默认字符串、文件下载、进度/�
 
 新增错误传播、Response 字段、Session 内部状态和运行库导出要求头文件与 DLL 配套重建。消费方必须重新编译链接，不承诺与旧 DLL ABI 兼容。此补丁不改变 curl 基线，不替代调用方的 TLS、代理、URL、取消和限额策略。
 
+Schannel 不支持 `CURLOPT_SSL_VERIFYSTATUS` 的 OCSP stapling 选项，设置为关闭也返回 `CURLE_NOT_BUILT_IN`。`SetSslOptions` 只在实际后端为 Schannel 且 `verify_status=false` 时跳过该项；显式启用仍执行受检查的设置并报错。证书链与主机名校验配置保持原语义，其他 setopt 失败不会被忽略；其他 TLS 后端仍明确应用此选项，包括关闭值。
+
 `CPR_BUILD_QT_HTTP_SAFETY_TESTS=ON` 只用于隔离故障测试，必须同时关闭 `CPR_ENABLE_INSTALL`。故障控制仅编译进测试 DLL，控制头不安装；正式包显式关闭该选项。`test/qt_http_safety/verify_setup.py` 使用回环计数服务，按子进程记录退出码和实际请求，Release 检查不依赖 assert。

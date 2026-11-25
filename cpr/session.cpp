@@ -600,7 +600,13 @@ void Session::SetSslOptions(const SslOptions& options) {
     detail::CheckedSetOpt(curl_->handle, CURLOPT_SSL_VERIFYPEER, options.verify_peer ? ON : OFF);
     detail::CheckedSetOpt(curl_->handle, CURLOPT_SSL_VERIFYHOST, options.verify_host ? 2L : 0L);
 #if LIBCURL_VERSION_NUM >= 0x072900 // 7.41.0
-    detail::CheckedSetOpt(curl_->handle, CURLOPT_SSL_VERIFYSTATUS, options.verify_status ? ON : OFF);
+    const curl_version_info_data* versionInfo = curl_version_info(CURLVERSION_NOW);
+    const bool isSchannel = versionInfo && versionInfo->ssl_version && std::string_view{versionInfo->ssl_version} == "Schannel";
+    // Schannel 不支持此扩展，连设置为关闭也会报错；仅跳过无能力可关闭的情形。
+    // 显式启用仍执行受检查的设置；证书链、主机名和其他选项的失败边界不变。
+    if (options.verify_status || !isSchannel) {
+        detail::CheckedSetOpt(curl_->handle, CURLOPT_SSL_VERIFYSTATUS, options.verify_status ? ON : OFF);
+    }
 #endif
 
     int maxTlsVersion = options.ssl_version;
